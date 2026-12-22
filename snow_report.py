@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -156,8 +157,13 @@ def build_message(prio, others):
 # ---------- livrare ----------
 def post_form(url, fields, headers):
     req = urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode(), headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return r.read()
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        # Afiseaza motivul exact dat de serviciu (Twilio/Telegram), nu doar "400 Bad Request"
+        print(f"Eroare {e.code} de la {url.split('?')[0].split('/')[2]}: {e.read().decode(errors='replace')}", file=sys.stderr)
+        raise SystemExit(1)
 
 
 def send_twilio(text):
