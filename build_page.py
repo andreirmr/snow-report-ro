@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Genereaza index.html (pagina publica cu raportul de zapada) din aceleasi surse ca snow_report.py."""
+"""Genereaza index.html (pagina publica cu raportul de zapada) din aceleasi surse ca snow_report.py.
+
+Design: citit pe telefon fara derulare laterala. Zonele prioritare sunt carduri compacte,
+prognoza are 5 coloane care incap pe ecran, restul zonelor sunt intr-un tabel scurt si o sectiune pliabila.
+"""
 import html
 import os
 import sys
@@ -14,15 +18,24 @@ DISPLAY = {
     "Stana de Vale": "Stâna de Vale", "Borsa": "Borșa",
     "Durau / Ceahlau": "Durău / Ceahlău", "Brasov": "Brașov", "Bucuresti": "București",
 }
-STATION = {"PREDEAL": "Predeal", "SINAIA 1500": "Sinaia 1500", "VARFUL OMU": "Vf. Omu",
-           "PALTINIS": "Păltiniș", "BALEA LAC": "Bâlea Lac", "PARANG": "Parâng",
-           "SEMENIC": "Semenic", "STANA DE VALE": "Stâna de Vale", "CEAHLAU TOACA": "Ceahlău Toaca",
-           "CLUJ-NAPOCA": "Cluj-Napoca", "BRASOV GHIMBAV": "Brașov Ghimbav"}
+STATION = {"PREDEAL": "Predeal", "SINAIA 1500": "Sinaia 1500", "VARFUL OMU": "Vf. Omu"}
 e = html.escape
 
 
-def n(v, unit="cm"):
-    return "–" if v is None else f"{v:g} {unit}"
+def num(v, d=1):
+    """Numar cu zecimala virgula si minus tipografic; fara '-0'."""
+    if v is None:
+        return "–"
+    t = f"{v:.{d}f}"
+    if float(t) == 0:
+        return "0"
+    if "." in t:
+        t = t.rstrip("0").rstrip(".")
+    return t.replace("-", "−").replace(".", ",")
+
+
+def name_of(r):
+    return DISPLAY.get(r["name"], r["name"])
 
 
 def snow24(r):
@@ -31,82 +44,100 @@ def snow24(r):
 
 
 def depth(r):
-    """(valoare, sursa) - masuratoarea are prioritate fata de model."""
+    """(valoare, masurat?) - masuratoarea are prioritate fata de model."""
     if r["depth_ro"] is not None:
-        return r["depth_ro"], "măsurat, stația " + STATION.get(r["station"], r["station"].title())
-    if r["depth_om"] is not None:
-        return r["depth_om"], "estimat (model)"
-    return None, ""
+        return r["depth_ro"], True
+    return r["depth_om"], False
 
 
-def temp_txt(r):
-    return "–" if r["temp"] is None else f"{r['temp']:.1f}".replace(".", ",") + " °C"
+def tilde(measured):
+    return "" if measured else "~"
 
 
-def fc_cell(f):
-    snow = f["snow"] if f["snow"] and f["snow"] >= s.SNOW_MIN_CM else 0
-    t = f"{round(f['tmin'])}…{round(f['tmax'])}°".replace("-", "−")
-    sn = f'<span class="snow">{snow:g} cm zăpadă</span>' if snow else '<span class="dry">fără zăpadă</span>'
-    return f'<td class="fc"><b>{t}</b>{sn}<span class="dry">rafale {f["gust"]} km/h</span></td>'
-
-
-def fc_table(rows, forecast):
-    first = next((forecast[r["name"]] for r in rows if r["name"] in forecast), None)
-    if not first:
-        return ""
-    head = "".join(f'<th scope="col">{e(s.day_label(f["date"]))}</th>' for f in first)
-    body = "".join(
-        f'<tr><th scope="row">{e(DISPLAY.get(r["name"], r["name"]))}</th>'
-        + "".join(fc_cell(f) for f in forecast[r["name"]]) + "</tr>"
-        for r in rows if r["name"] in forecast
-    )
-    return (f'<h2>Prognoză 5 zile</h2><div class="wrap"><table class="fct"><thead><tr><th scope="col">Zonă</th>{head}'
-            f'</tr></thead><tbody>{body}</tbody></table></div>'
-            '<p class="note">Temperatura minimă…maximă a zilei, ninsoarea totală și rafalele maxime. Prognoza vine dintr-o singură sursă (Open-Meteo) și devine mai nesigură după 3 zile. Pe vârfuri, diferența de altitudine față de model poate schimba temperatura cu câteva grade.</p>')
-
-
-def wind_txt(r):
+def wind_line(r):
     if r["wind"] is None:
-        return "–"
-    s = f"{r['wind']} km/h" + (f" {r['wind_dir']}" if r["wind_dir"] else "")
-    if r["gust"] is not None:
-        s += f", rafale {r['gust']} km/h"
-    return s
-
-
-def wind_src(r):
-    return "" if r["wind"] is None else ("vânt măsurat, rafale model" if r["wind_src"] == "măsurat" else "vânt și rafale: model")
-
-
-def fog_txt(r):
-    if not r["fog"]:
         return ""
-    return "ceață" + (" (estimat)" if r["fog"] == "model" else "")
+    w = f"Vânt {tilde(r['wind_src'] == 'măsurat')}{r['wind']} km/h" + (f" {r['wind_dir']}" if r["wind_dir"] else "")
+    if r["gust"] is not None:
+        w += f" · rafale ~{r['gust']} km/h"
+    return w
+
+
+def pills(r):
+    out = ""
+    if r["now"] and "ninsoare" in r["now"]:
+        out += '<span class="pill">ninge acum</span>'
+    if r["fog"]:
+        out += f'<span class="pill fog">ceață{" ~" if r["fog"] == "model" else ""}</span>'
+    return out
 
 
 def card(r):
-    d, src = depth(r)
-    warn = ""
-    if r["unconfirmed"]:
-        warn = f'<p class="warn">Modelul arată {r["depth_om"]} cm: neconfirmat</p>'
-    now = '<span class="pill">ninge acum</span>' if r["now"] and "ninsoare" in r["now"] else ""
+    d, measured = depth(r)
+    sn = snow24(r)
+    warn = (f'<p class="warn">⚠ Model: {r["depth_om"]} cm, neconfirmat</p>' if r["unconfirmed"] else "")
     return f"""<article class="card">
-<h3>{e(DISPLAY.get(r['name'], r['name']))} {now}</h3>
-<dl><div><dt>Ninsoare, 24 h</dt><dd class="{'on' if snow24(r) else 'off'}">{n(snow24(r))}</dd></div>
-<div><dt>Strat de zăpadă</dt><dd>{n(d)}</dd></div>
-<div><dt>Temperatură</dt><dd>{e(temp_txt(r))}</dd></div></dl>
-<p class="wind"><strong>Vânt:</strong> {e(wind_txt(r))} {f'<span class="pill fog">{fog_txt(r)}</span>' if r['fog'] else ''}</p>
-<p class="src">{e(src)}; {e(wind_src(r))}; temperatura: {'măsurată' if r['temp_src'] == 'măsurat' else 'model'}</p>{warn}</article>"""
+<h3>{e(name_of(r))}{pills(r)}</h3>
+<div class="big">
+<div><b class="{'on' if sn else 'off'}">{num(sn)} cm</b><small>nou, 24 h</small></div>
+<div><b>{tilde(measured)}{num(d, 0)} cm</b><small>strat</small></div>
+<div><b>{tilde(r['temp_src'] == 'măsurat')}{num(r['temp'])}°</b><small>temp.</small></div>
+</div>
+<p class="meta">{e(wind_line(r))}</p>{warn}</article>"""
+
+
+def summary(prio, forecast):
+    p = prio[0]
+    d, measured = depth(p)
+    sn = snow24(p)
+    first = (f"{name_of(p)} acum: strat {tilde(measured)}{num(d, 0)} cm, {tilde(p['temp_src'] == 'măsurat')}{num(p['temp'])} °C, "
+             + (f"a nins {num(sn)} cm în ultimele 24 h." if sn else "fără ninsoare nouă în ultimele 24 h."))
+    days = [f for f in forecast.get(p["name"], []) if f["snow"] and f["snow"] >= 0.5]
+    if forecast.get(p["name"]):
+        second = ("Prognoză: ninsoare " + ", ".join(f"{s.day_label(f['date'])} ({num(f['snow'])} cm)" for f in days) + "."
+                  if days else "Prognoză: fără ninsoare semnificativă în următoarele 5 zile.")
+    else:
+        second = ""
+    return f'<p class="sum"><strong>Pe scurt.</strong> {e(first)} {e(second)}</p>'
+
+
+def fc_table(rows, forecast, with_head=True):
+    rows = [r for r in rows if r["name"] in forecast]
+    if not rows:
+        return ""
+    head = ""
+    if with_head:
+        head = "<thead><tr>" + "".join(f"<th scope='col'>{e(s.day_label(f['date']))}</th>" for f in forecast[rows[0]["name"]]) + "</tr></thead>"
+    body = ""
+    for r in rows:
+        cells = ""
+        for f in forecast[r["name"]]:
+            sn = f["snow"] if f["snow"] and f["snow"] >= s.SNOW_MIN_CM else 0
+            snow = f'<span class="snow">{num(sn)} cm</span>' if sn else '<span class="dry">–</span>'
+            cells += f"<td><b>{num(f['tmin'], 0)}…{num(f['tmax'], 0)}°</b>{snow}</td>"
+        body += f'<tr class="z"><th colspan="5" scope="colgroup">{e(name_of(r))}</th></tr><tr class="c">{cells}</tr>'
+    return f'<table class="fct">{head}<tbody>{body}</tbody></table>'
 
 
 def row(r):
-    d, src = depth(r)
+    d, measured = depth(r)
     flag = " ⚠" if r["unconfirmed"] else ""
-    now = " · ninge acum" if r["now"] and "ninsoare" in r["now"] else ""
-    return (f'<tr><th scope="row">{e(DISPLAY.get(r["name"], r["name"]))}{now}</th>'
-            f'<td class="num">{n(snow24(r))}</td><td class="num">{n(d)}{flag}</td><td class="num">{e(temp_txt(r))}</td>'
-            f'<td class="num">{e(wind_txt(r))}</td><td>{e(fog_txt(r))}</td>'
-            f'<td class="src">{e(src)}</td></tr>')
+    sn = snow24(r)
+    wind = "–" if r["wind"] is None else f"{r['wind']} / {r['gust'] if r['gust'] is not None else '–'}"
+    tag = ' <span class="pill fog">ceață</span>' if r["fog"] else ""
+    return (f'<tr><th scope="row">{e(name_of(r))}{tag}</th>'
+            f'<td class="{"on" if sn else "off"}">{num(sn)}</td>'
+            f'<td>{tilde(measured)}{num(d, 0)}{flag}</td>'
+            f'<td>{tilde(r["temp_src"] == "măsurat")}{num(r["temp"])}°</td>'
+            f'<td>{wind}</td></tr>')
+
+
+def stations_note():
+    groups = {}
+    for name, _, _, st in s.PRIORITY:
+        if st:
+            groups.setdefault(st[0], []).append(DISPLAY.get(name, name))
+    return "; ".join(f"{', '.join(v)}: stația {STATION.get(k, k.title())}" for k, v in groups.items())
 
 
 def main(out="index.html"):
@@ -125,15 +156,24 @@ def main(out="index.html"):
     rows = s.build_rows(places, om, mr)
     prio, others = rows[: len(s.PRIORITY)], rows[len(s.PRIORITY):]
     others = sorted(others, key=lambda r: (-snow24(r), -(depth(r)[0] or 0)))
-    now = datetime.now(s.TZ)
-    stamp = now.strftime("%d.%m.%Y, ora %H:%M")
-    page = TEMPLATE.format(
-        stamp=stamp,
-        cards="\n".join(card(r) for r in prio),
-        forecast=fc_table(prio + others, forecast),
-        rows="\n".join(row(r) for r in others),
-        diff=s.DISAGREE_CM,
-    )
+    stamp = datetime.now(s.TZ).strftime("%d.%m.%Y, ora %H:%M")
+
+    fc_main = fc_table(prio, forecast)
+    fc_more = fc_table(others, forecast, with_head=False)
+    forecast_html = ""
+    if fc_main:
+        forecast_html = f"<h2>Prognoză 5 zile</h2>{fc_main}"
+        if fc_more:
+            forecast_html += f'<details><summary>Prognoză pentru restul zonelor ({len(others)})</summary>{fc_more}</details>'
+
+    page = (TEMPLATE
+            .replace("%%STAMP%%", stamp)
+            .replace("%%SUMMARY%%", summary(prio, forecast))
+            .replace("%%CARDS%%", "\n".join(card(r) for r in prio))
+            .replace("%%FORECAST%%", forecast_html)
+            .replace("%%ROWS%%", "\n".join(row(r) for r in others))
+            .replace("%%STATIONS%%", e(stations_note()))
+            .replace("%%DIFF%%", str(s.DISAGREE_CM)))
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     open(out, "w", encoding="utf-8").write(page)
     print("scris", out)
@@ -145,85 +185,95 @@ TEMPLATE = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Raport zăpadă România</title>
-<meta name="claude:search" content="Pagină cu raportul zilnic de zăpadă din România: ninsoarea din ultimele 24 de ore și stratul de zăpadă în stațiunile din Poiana Brașov, Valea Prahovei și alte zone montane. Cardurile arată zonele prioritare, un tabel arată restul țării. Se mai poate numi buletin de zăpadă sau stare a pârtiilor.">
+<meta name="claude:search" content="Pagină cu raportul zilnic de zăpadă din România: ninsoarea din ultimele 24 de ore, stratul de zăpadă, temperatura, vântul și ceața în Poiana Brașov, Valea Prahovei și alte zone montane, plus prognoza pe 5 zile. Cardurile compacte arată zonele prioritare, un tabel scurt arată restul țării. Se mai poate numi buletin de zăpadă sau stare a pârtiilor.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Source+Sans+3:wght@400;600&display=swap" rel="stylesheet">
 <style>
-/* Plan: albastru de iarnă pe fundal rece, cifre mari pentru citire rapidă; carduri sus, tabel jos. */
-:root {{
+/* Plan: albastru de iarnă pe fundal rece; fără derulare laterală. Rezumat sus, carduri compacte pe 2 coloane, prognoză cu 5 coloane. */
+:root {
   --bg: #eef3f8; --surface: #ffffff; --ink: #14222f; --muted: #5a6b7a;
   --line: #d3dde7; --accent: #1b5f93; --warn: #9a5b00; --warn-bg: #fff2d9;
   --display: "Fraunces", Georgia, serif; --body: "Source Sans 3", system-ui, sans-serif;
   color-scheme: light;
-}}
-@media (prefers-color-scheme: dark) {{
-  :root:not([data-theme="light"]) {{
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
     --bg: #0e1822; --surface: #16242f; --ink: #e8f0f6; --muted: #98aab8;
     --line: #2a3b49; --accent: #7cc0f0; --warn: #f0c070; --warn-bg: #3a2c10; color-scheme: dark;
-  }}
-}}
-:root[data-theme="dark"] {{
+  }
+}
+:root[data-theme="dark"] {
   --bg: #0e1822; --surface: #16242f; --ink: #e8f0f6; --muted: #98aab8;
   --line: #2a3b49; --accent: #7cc0f0; --warn: #f0c070; --warn-bg: #3a2c10; color-scheme: dark;
-}}
-* {{ box-sizing: border-box; }}
-body {{ margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.5 var(--body); }}
-main {{ max-width: 960px; margin: 0 auto; padding: 28px 16px 48px; }}
-h1 {{ font: 600 clamp(28px, 6vw, 42px)/1.1 var(--display); margin: 0 0 6px; text-wrap: balance; }}
-h2 {{ font: 600 22px/1.2 var(--display); margin: 36px 0 14px; text-wrap: balance; }}
-.stamp {{ color: var(--muted); margin: 0; }}
-.grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }}
-.card {{ background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }}
-.card:first-child {{ grid-column: 1 / -1; border-left: 4px solid var(--accent); }}
-.card h3 {{ margin: 0 0 10px; font-size: 19px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }}
-dl {{ display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; }}
-dt {{ color: var(--muted); font-size: 14px; }}
-dd {{ margin: 0; font: 600 30px/1.1 var(--display); font-variant-numeric: tabular-nums; }}
-dd.off {{ color: var(--muted); }}
-.src {{ color: var(--muted); font-size: 14px; margin: 10px 0 0; }}
-.wind {{ margin: 10px 0 0; }}
-.pill.fog {{ background: var(--muted); }}
-.fct {{ min-width: 720px; }}
-td.fc {{ vertical-align: top; white-space: nowrap; }}
-td.fc b {{ display: block; font-variant-numeric: tabular-nums; }}
-td.fc span {{ display: block; font-size: 13px; color: var(--muted); }}
-td.fc .snow {{ color: var(--accent); font-weight: 600; }}
-.warn {{ background: var(--warn-bg); color: var(--warn); font-size: 14px; padding: 4px 8px; border-radius: 6px; margin: 8px 0 0; }}
-.pill {{ background: var(--accent); color: var(--bg); font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; }}
-.wrap {{ overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }}
-table {{ border-collapse: collapse; width: 100%; min-width: 860px; }}
-th, td {{ text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); }}
-thead th {{ font-size: 14px; color: var(--muted); font-weight: 600; }}
-tbody tr:last-child th, tbody tr:last-child td {{ border-bottom: 0; }}
-td.num {{ font-variant-numeric: tabular-nums; white-space: nowrap; }}
-td.src {{ font-size: 14px; margin: 0; }}
-.note {{ color: var(--muted); font-size: 14px; margin-top: 24px; }}
-:focus-visible {{ outline: 3px solid var(--accent); outline-offset: 2px; }}
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.4 var(--body); }
+main { max-width: 960px; margin: 0 auto; padding: 16px 12px 32px; }
+h1 { font: 600 clamp(24px, 6vw, 36px)/1.1 var(--display); margin: 0 0 2px; text-wrap: balance; }
+h2 { font: 600 19px/1.2 var(--display); margin: 22px 0 8px; text-wrap: balance; }
+.stamp { color: var(--muted); margin: 0; font-size: 14px; }
+.sum { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; padding: 10px 12px; margin: 12px 0 0; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+@media (min-width: 700px) { .grid { grid-template-columns: repeat(3, 1fr); } }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-width: 0; }
+.card:first-child { grid-column: 1 / -1; border-left: 4px solid var(--accent); }
+@media (max-width: 699px) { .card:last-child:nth-child(even) { grid-column: 1 / -1; } }
+.card h3 { margin: 0 0 6px; font-size: 16px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.big { display: flex; justify-content: space-between; gap: 6px; }
+.big b { display: block; font: 600 19px/1.1 var(--display); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.card:first-child .big { justify-content: flex-start; gap: 28px; }
+.card:first-child .big b { font-size: 26px; }
+.big small { color: var(--muted); font-size: 12px; }
+.off { color: var(--muted); }
+.on { color: var(--accent); }
+.meta { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+.warn { background: var(--warn-bg); color: var(--warn); font-size: 12px; padding: 2px 6px; border-radius: 6px; margin: 6px 0 0; }
+.pill { background: var(--accent); color: var(--bg); font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 99px; white-space: nowrap; }
+.pill.fog { background: var(--muted); }
+table { border-collapse: collapse; width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; font-size: 14px; }
+th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+thead th { font-size: 12px; color: var(--muted); font-weight: 600; vertical-align: bottom; }
+tbody tr:last-child > * { border-bottom: 0; }
+.fct th, .fct td { text-align: center; }
+.fct tr.z th { text-align: left; background: var(--bg); font-size: 13px; padding: 4px 8px; }
+.fct td { vertical-align: top; width: 20%; padding: 4px 2px 6px; }
+.fct td b { display: block; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fct td span { display: block; font-size: 12px; }
+.fct .snow { color: var(--accent); font-weight: 600; }
+.fct .dry { color: var(--muted); }
+.rest th { font-weight: 600; }
+.rest td, .rest thead th:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+details { margin-top: 8px; }
+summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 6px 0; }
+details .fct { margin-top: 4px; }
+.note { color: var(--muted); font-size: 12.5px; margin: 20px 0 0; }
+.note + .note { margin-top: 6px; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 </style>
 </head>
 <body>
 <main>
 <h1>Raport zăpadă România</h1>
-<p class="stamp">Actualizat {stamp}</p>
+<p class="stamp">Actualizat %%STAMP%%</p>
+%%SUMMARY%%
 
 <h2>Poiana Brașov și Valea Prahovei</h2>
 <section class="grid">
-{cards}
+%%CARDS%%
 </section>
 
-{forecast}
+%%FORECAST%%
 
 <h2>Restul țării</h2>
-<div class="wrap">
-<table>
-<thead><tr><th scope="col">Zonă</th><th scope="col">Ninsoare, 24 h</th><th scope="col">Strat de zăpadă</th><th scope="col">Temperatură</th><th scope="col">Vânt și rafale</th><th scope="col">Ceață</th><th scope="col">Sursă strat</th></tr></thead>
+<table class="rest">
+<thead><tr><th scope="col">Zonă</th><th scope="col">Nou 24 h<br>(cm)</th><th scope="col">Strat<br>(cm)</th><th scope="col">Temp.</th><th scope="col">Vânt / rafale<br>(km/h)</th></tr></thead>
 <tbody>
-{rows}
+%%ROWS%%
 </tbody>
 </table>
-</div>
 
-<p class="note">Ninsoarea din ultimele 24 h și rafalele vin din modelul Open-Meteo. Vântul, ceața și stratul de zăpadă sunt măsurate la stațiile Meteo România acolo unde există una în apropiere. Vântul și ceața sunt valorile din momentul generării paginii. Fără stație în apropiere, valorile sunt estimate de model. Semnul ⚠ și mențiunea „neconfirmat” apar când cele două surse diferă cu {diff} cm sau mai mult. Pentru Poiana Brașov se folosește stația Predeal, cea mai apropiată.</p>
+<p class="note"><strong>~</strong> înseamnă valoare estimată de model; fără ~ este măsurată la stația Meteo România. Ninsoarea din 24 h, rafalele și prognoza sunt mereu din modelul Open-Meteo. Vântul, ceața și temperatura sunt cele din momentul generării paginii.</p>
+<p class="note">Stații folosite: %%STATIONS%%. ⚠ înseamnă că modelul și stația diferă cu %%DIFF%% cm sau mai mult. Prognoza vine dintr-o singură sursă și devine mai nesigură după 3 zile; pe vârfuri, temperatura poate diferi cu câteva grade față de model.</p>
 </main>
 </body>
 </html>

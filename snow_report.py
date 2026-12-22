@@ -10,6 +10,8 @@ Ruleaza local si afiseaza raportul text. Pagina web se genereaza cu build_page.p
 import json
 import re
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -50,8 +52,14 @@ DISAGREE_CM = 10
 
 def get_json(url, headers=None):
     req = urllib.request.Request(url, headers=headers or {"User-Agent": "snow-report/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)
+    for attempt in range(4):  # reincearca la limita de cereri (429) sau eroare temporara de server
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as ex:
+            if ex.code not in (429, 500, 502, 503, 504) or attempt == 3:
+                raise
+            time.sleep(15 * (attempt + 1))
 
 
 def _f(v):
